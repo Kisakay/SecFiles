@@ -1,2 +1,138 @@
 # SecFiles
 
+Encrypt and decrypt files and folders with a password, from a terminal or
+from the Windows Explorer context menu. One static binary, no runtime.
+
+```
+$ secfiles report.pdf
+     Encrypt report.pdf  (2.4 MiB)
+Delete the originals once encrypted? [y/N]
+Password:
+Confirm:
+   Encrypted report.pdf -> report.pdf.sex
+             2.4 MiB in 3 ms
+```
+
+## Usage
+
+```
+secfiles                        interactive mode
+secfiles [options] <path>...    encrypt plain files, decrypt .sex files
+secfiles encrypt [options] <path>...
+secfiles decrypt [options] <path>...
+
+  -d, --delete    delete each source file once it has been processed
+  -f, --force     overwrite existing output files
+  -y, --yes       do not ask for confirmation
+      --pause     wait for Enter before exiting
+  -h, --help      show this help
+  -V, --version   show the version
+      --          treat every following argument as a path
+```
+
+### What happens to a path
+
+| Path                      | Without a command | Result                         |
+|---------------------------|-------------------|--------------------------------|
+| `notes.txt`               | encrypted         | `notes.txt.sex` next to it     |
+| `notes.txt.sex`           | decrypted         | `notes.txt` next to it         |
+| folder of plain files     | encrypted         | every file, recursively        |
+| folder of `.sex` files    | decrypted         | every `.sex` file, recursively |
+| folder holding both       | asks which        | (error when not interactive)   |
+
+`encrypt` / `decrypt` force the direction: `encrypt` skips files that
+already end in `.sex`, `decrypt` only touches `.sex` files. Symbolic links
+are not followed.
+
+### Interactive mode
+
+Run `secfiles` with no argument, then type a path or drag a file onto the
+window (surrounding quotes are removed). An empty line quits.
+
+### Prompts
+
+On a terminal, SecFiles asks before:
+
+- processing a folder (it lists how many files and bytes first);
+- deleting the sources, unless `--delete` was given;
+- overwriting an existing output, unless `--force` was given.
+
+`--yes` asks none of these: nothing is deleted without `--delete`, and
+existing outputs are skipped (reported as such) without `--force`.
+
+The password is typed without any echo, like `sudo`: nothing is shown, not
+even asterisks. When encrypting it is asked twice. When stdin is not a
+terminal, the password is read as a single line and nothing is asked, which
+allows scripting:
+
+```sh
+printf '%s\n' "$PASSWORD" | secfiles -y encrypt backups/
+```
+
+### Safety of the outputs
+
+Each output is written to a temporary file in the same folder and only
+moved into place once complete and verified. A wrong password or any other
+error leaves no partial file behind, and the source is only deleted after
+its output is in place.
+
+### Exit status and environment
+
+`0` success, `1` at least one file failed, `2` bad usage.
+`NO_COLOR` disables colors, `CLICOLOR_FORCE` forces them.
+
+## Build
+
+Requires [Zig](https://ziglang.org) 0.17.
+
+```sh
+zig build -Drelease                            # zig-out/bin/secfiles
+zig build -Drelease -Dtarget=x86_64-windows    # zig-out/bin/secfiles.exe
+zig build test                                 # unit tests
+```
+
+A plain `zig build` produces an unoptimized debug binary, where Argon2id
+takes seconds instead of a fraction of one.
+
+### Windows installer
+
+`windows\build.bat` builds `secfiles.exe` and, if
+[Inno Setup](https://jrsoftware.org/isinfo.php) (`iscc`) is on the `PATH`,
+`windows\SecFilesSetup-<version>.exe`. The installer is per user and needs
+no admin rights. It registers, under `HKCU\Software\Classes`:
+
+- the `.sex` file type: double-click decrypts;
+- an "Encrypt / decrypt with SecFiles" entry on files and folders.
+
+When launched from Explorer, the window stays open at the end until Enter is
+pressed. `install.ps1 -ExecutablePath <exe>` and `uninstall.ps1` can also be
+run by hand; both also remove the entries left by SecFiles 1.x.
+
+## File format
+
+A `.sex` file written by SecFiles 2 is a 64-byte header (magic `SECF`,
+version 2, key derivation parameters, salts) followed by the content in
+64 KiB chunks.
+
+- **Key**: Argon2id (64 MiB, 3 passes) turns the password into a master
+  key, with a random salt shared by all the files of one run so a folder
+  costs a single derivation. HKDF-SHA256 with a per-file random salt then
+  gives each file its own key.
+- **Encryption**: AES-256-GCM on every chunk (STREAM construction). Each
+  chunk, their order, the end of the file and the header are authenticated:
+  a wrong password, a modified byte, or a truncated or extended file are
+  all rejected before the output is kept.
+
+The byte layout is documented at the top of
+[`src/container.zig`](src/container.zig).
+
+### Files from SecFiles 1.x
+
+Version 1 (the `sexsec` npm package) used AES-256-CBC with the SHA-256 of
+the password as key, and no authentication. SecFiles 2 still decrypts these
+files, recognized by the absence of the `SECF` magic, and flags them in its
+report. Because that format has no integrity check, a wrong password is only
+caught by the padding test: about 1 time in 256 it yields garbage instead of
+an error. Encrypting the result again upgrades it to the current format.
+
+SecFiles 1.x cannot read files written by SecFiles 2.
