@@ -2,9 +2,6 @@
 .zig-cache/
 zig-out/
 
-# Windows installer output
-windows/*.exe
-
 # Leftovers from the TypeScript version
 node_modules/
 

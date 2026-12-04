@@ -20,6 +20,8 @@ secfiles                        interactive mode
 secfiles [options] <path>...    encrypt plain files, decrypt .sex files
 secfiles encrypt [options] <path>...
 secfiles decrypt [options] <path>...
+secfiles install                (Windows) add .sex files and the Explorer menu
+secfiles uninstall              (Windows) remove them
 
   -d, --delete    delete each source file once it has been processed
   -f, --force     overwrite existing output files
@@ -94,19 +96,27 @@ zig build test                                 # unit tests
 A plain `zig build` produces an unoptimized debug binary, where Argon2id
 takes seconds instead of a fraction of one.
 
-### Windows installer
+## Windows
 
-`windows\build.bat` builds `secfiles.exe` and, if
-[Inno Setup](https://jrsoftware.org/isinfo.php) (`iscc`) is on the `PATH`,
-`windows\SecFilesSetup-<version>.exe`. The installer is per user and needs
-no admin rights. It registers, under `HKCU\Software\Classes`:
+`secfiles.exe` is its own installer, there is nothing else to ship.
+Double-click it: if SecFiles is not installed yet it offers to install
+itself, otherwise it opens the interactive mode. From a terminal:
+
+```
+secfiles install      copy to %LOCALAPPDATA%\Programs\SecFiles and register
+secfiles uninstall    undo everything
+```
+
+Installing needs no admin rights and only touches the current user's
+registry (`HKEY_CURRENT_USER`):
 
 - the `.sex` file type: double-click decrypts;
-- an "Encrypt / decrypt with SecFiles" entry on files and folders.
+- an "Encrypt / decrypt with SecFiles" entry on files and folders;
+- an entry in Settings > Apps, from which SecFiles can be uninstalled.
 
-When launched from Explorer, the window stays open at the end until Enter is
-pressed. `install.ps1 -ExecutablePath <exe>` and `uninstall.ps1` can also be
-run by hand; both also remove the entries left by SecFiles 1.x.
+Running `install` again updates the installed copy. Both commands also
+remove the entries left by SecFiles 1.x. When SecFiles is launched from
+Explorer, its window stays open at the end until Enter is pressed.
 
 ## File format
 

@@ -8,6 +8,7 @@ const ui_mod = @import("ui.zig");
 const Ui = ui_mod.Ui;
 const jobs = @import("jobs.zig");
 const Mode = jobs.Mode;
+const installer = @import("install.zig");
 
 pub const version = "2.0.0";
 
@@ -19,6 +20,8 @@ const usage =
     \\  secfiles [options] <path>...    encrypt plain files, decrypt .sex files
     \\  secfiles encrypt [options] <path>...
     \\  secfiles decrypt [options] <path>...
+    \\  secfiles install                (Windows) add .sex files and the Explorer menu
+    \\  secfiles uninstall              (Windows) remove them
     \\
     \\Folders are processed recursively. Encrypting writes <name>.sex next to
     \\the original; decrypting writes the original name back.
@@ -42,6 +45,7 @@ const usage =
 
 const Cli = struct {
     command: ?Mode = null,
+    setup: ?enum { install, uninstall } = null,
     paths: std.ArrayList([]const u8) = .empty,
     delete: bool = false,
     force: bool = false,
@@ -65,6 +69,14 @@ fn parseArgs(arena: Allocator, u: *Ui, args: []const [:0]const u8) (UsageError |
                 }
                 if (std.mem.eql(u8, arg, "decrypt")) {
                     cli.command = .decrypt;
+                    continue;
+                }
+                if (std.mem.eql(u8, arg, "install")) {
+                    cli.setup = .install;
+                    continue;
+                }
+                if (std.mem.eql(u8, arg, "uninstall")) {
+                    cli.setup = .uninstall;
                     continue;
                 }
             }
@@ -141,13 +153,43 @@ pub fn main(init: std.process.Init) !u8 {
         return 0;
     }
 
-    const pause = cli.pause or ui_mod.ownsConsoleWindow();
+    const from_explorer = ui_mod.ownsConsoleWindow();
+    const pause = cli.pause or from_explorer;
     defer if (pause) u.pause();
+
+    if (cli.setup) |setup| {
+        if (cli.paths.items.len != 0) {
+            u.errorLine("{s} takes no path (see --help)", .{@tagName(setup)});
+            return 2;
+        }
+        const result = switch (setup) {
+            .install => installer.install(arena, &u, init.environ_map, version),
+            .uninstall => installer.uninstall(arena, &u, init.environ_map),
+        };
+        result catch |err| {
+            u.errorLine("{s}", .{installer.describe(err) orelse jobs.describe(err)});
+            return 1;
+        };
+        return 0;
+    }
 
     if (cli.paths.items.len == 0) {
         if (cli.command != null) {
             u.errorLine("no path given (see --help)", .{});
             return 2;
+        }
+        // Double-clicked and not installed yet: offer to install.
+        if (installer.supported and from_explorer and !installer.isInstalled(arena)) {
+            u.style(.bold, "SecFiles " ++ version);
+            u.line("\n", .{});
+            if (u.confirm("Add SecFiles to the Explorer menu and open .sex files with it?", true)) {
+                installer.install(arena, &u, init.environ_map, version) catch |err| {
+                    u.errorLine("{s}", .{installer.describe(err) orelse jobs.describe(err)});
+                    return 1;
+                };
+                return 0;
+            }
+            u.line("", .{});
         }
         return interactive(gpa, io, &u, cli);
     }
@@ -370,6 +412,7 @@ test {
     _ = @import("container.zig");
     _ = @import("jobs.zig");
     _ = @import("ui.zig");
+    _ = @import("install.zig");
 }
 
 test trimPath {
