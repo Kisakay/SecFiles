@@ -10,7 +10,7 @@ const jobs = @import("jobs.zig");
 const Mode = jobs.Mode;
 const installer = @import("install.zig");
 
-pub const version = "2.0.0";
+pub const version = "2.0.1";
 
 const usage =
     \\Encrypt and decrypt files with a password.

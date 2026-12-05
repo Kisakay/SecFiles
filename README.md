@@ -1,3 +1,5 @@
+<img src="assets/secfiles.svg" alt="" width="96" align="right">
+
 # SecFiles
 
 Encrypt and decrypt files and folders with a password, from a terminal or

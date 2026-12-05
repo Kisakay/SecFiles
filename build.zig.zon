@@ -1,6 +1,6 @@
 .{
     .name = .secfiles,
-    .version = "2.0.0",
+    .version = "2.0.1",
     .fingerprint = 0xd004e0e82a09f9f4,
     .minimum_zig_version = "0.17.0",
     .paths = .{ "build.zig", "build.zig.zon", "src", "assets", "README.md" },
