@@ -242,14 +242,15 @@ pub const Console = struct {
 };
 
 /// Prepares the console (UTF-8 code pages and VT escapes on Windows) and
-/// decides whether colors are used. Honors NO_COLOR and CLICOLOR_FORCE.
-pub fn setupConsole(io: Io, env: *const std.process.Environ.Map) Console {
+/// decides whether colors are used. NO_COLOR and CLICOLOR_FORCE win over
+/// `color_off` / `color_on` (the user setting).
+pub fn setupConsole(io: Io, env: *const std.process.Environ.Map, color_off: bool, color_on: bool) Console {
     if (is_windows) {
         _ = win.SetConsoleOutputCP(win.CP_UTF8);
         _ = win.SetConsoleCP(win.CP_UTF8);
     }
-    const no_color = if (env.get("NO_COLOR")) |v| v.len > 0 else false;
-    const force = if (env.get("CLICOLOR_FORCE")) |v| v.len > 0 else false;
+    const no_color = if (env.get("NO_COLOR")) |v| v.len > 0 else color_off;
+    const force = if (env.get("CLICOLOR_FORCE")) |v| v.len > 0 else color_on;
     const mode = Io.Terminal.Mode.detect(io, File.stderr(), no_color, force) catch .no_color;
     return .{
         .color = mode == .escape_codes,

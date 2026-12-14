@@ -24,8 +24,11 @@ secfiles encrypt [options] <path>...
 secfiles decrypt [options] <path>...
 secfiles install                (Windows) add .sex files and the Explorer menu
 secfiles uninstall              (Windows) remove them
+secfiles config [<setting> [<value>]]
+                                show or change the settings
 
   -d, --delete    delete each source file once it has been processed
+  -k, --keep      keep the source files, whatever the settings say
   -f, --force     overwrite existing output files
   -y, --yes       do not ask for confirmation
       --pause     wait for Enter before exiting
@@ -58,11 +61,48 @@ window (surrounding quotes are removed). An empty line quits.
 On a terminal, SecFiles asks before:
 
 - processing a folder (it lists how many files and bytes first);
-- deleting the sources, unless `--delete` was given;
+- deleting the sources, unless `--delete` or `--keep` was given;
 - overwriting an existing output, unless `--force` was given.
 
 `--yes` asks none of these: nothing is deleted without `--delete`, and
 existing outputs are skipped (reported as such) without `--force`.
+Each of these questions can be answered once and for all in the settings.
+
+### Settings
+
+```
+$ secfiles config delete always
+       Saved delete = always
+$ secfiles config
+    Settings /home/me/.config/secfiles/config
+
+  delete           always  delete each source file once it has been processed
+  overwrite        ask     replace an output file that already exists
+  confirm_folders  true    show what a folder holds and ask before processing it
+  color            auto    colored output (NO_COLOR still wins)
+```
+
+| Setting           | Values                         | Effect                                   |
+|-------------------|--------------------------------|------------------------------------------|
+| `delete`          | `ask` (default), `always`, `never` | delete the sources after processing  |
+| `overwrite`       | `ask` (default), `always`, `never` | replace existing outputs; `never` skips them |
+| `confirm_folders` | `true` (default), `false`      | the "Continue?" question for folders     |
+| `color`           | `auto` (default), `always`, `never` | colored output                      |
+
+`secfiles config <setting> default` restores a default. Command-line options
+win over the settings: `-d` / `-k` over `delete`, `-f` over `overwrite`.
+With `delete = always`, SecFiles says so before asking for the password.
+
+The settings are a plain text file, which can also be edited by hand:
+
+| System  | Location                                                         |
+|---------|------------------------------------------------------------------|
+| Windows | `%APPDATA%\SecFiles\config`                                      |
+| Linux   | `$XDG_CONFIG_HOME/secfiles/config`, by default `~/.config/secfiles/config` |
+| macOS   | `~/Library/Application Support/SecFiles/config`                  |
+
+`SECFILES_CONFIG` points to another file. A line SecFiles does not
+understand is reported and ignored; it never prevents decrypting.
 
 The password is typed without any echo, like `sudo`: nothing is shown, not
 even asterisks. When encrypting it is asked twice. When stdin is not a
@@ -83,7 +123,8 @@ its output is in place.
 ### Exit status and environment
 
 `0` success, `1` at least one file failed, `2` bad usage.
-`NO_COLOR` disables colors, `CLICOLOR_FORCE` forces them.
+`NO_COLOR` disables colors, `CLICOLOR_FORCE` forces them, `SECFILES_CONFIG`
+selects the settings file.
 
 ## Build
 

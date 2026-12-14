@@ -9,6 +9,7 @@ const Ui = ui_mod.Ui;
 const jobs = @import("jobs.zig");
 const Mode = jobs.Mode;
 const installer = @import("install.zig");
+const config = @import("config.zig");
 
 pub const version = "2.0.1";
 
@@ -22,12 +23,15 @@ const usage =
     \\  secfiles decrypt [options] <path>...
     \\  secfiles install                (Windows) add .sex files and the Explorer menu
     \\  secfiles uninstall              (Windows) remove them
+    \\  secfiles config [<setting> [<value>]]
+    \\                                  show or change the settings
     \\
     \\Folders are processed recursively. Encrypting writes <name>.sex next to
     \\the original; decrypting writes the original name back.
     \\
     \\Options:
     \\  -d, --delete    delete each source file once it has been processed
+    \\  -k, --keep      keep the source files, whatever the settings say
     \\  -f, --force     overwrite existing output files
     \\  -y, --yes       do not ask for confirmation
     \\      --pause     wait for Enter before exiting
@@ -38,6 +42,7 @@ const usage =
     \\Environment:
     \\  NO_COLOR        disable colors
     \\  CLICOLOR_FORCE  force colors, even when not writing to a terminal
+    \\  SECFILES_CONFIG use this settings file instead of the default one
     \\
     \\Exit status: 0 success, 1 a file failed, 2 bad usage.
     \\
@@ -46,13 +51,17 @@ const usage =
 const Cli = struct {
     command: ?Mode = null,
     setup: ?enum { install, uninstall } = null,
+    config_cmd: bool = false,
     paths: std.ArrayList([]const u8) = .empty,
     delete: bool = false,
+    keep: bool = false,
     force: bool = false,
     yes: bool = false,
     pause: bool = false,
     help: bool = false,
     show_version: bool = false,
+    /// From the settings file; the flags above take precedence.
+    settings: config.Settings = .{},
 };
 
 const UsageError = error{Usage};
@@ -79,6 +88,10 @@ fn parseArgs(arena: Allocator, u: *Ui, args: []const [:0]const u8) (UsageError |
                     cli.setup = .uninstall;
                     continue;
                 }
+                if (std.mem.eql(u8, arg, "config")) {
+                    cli.config_cmd = true;
+                    continue;
+                }
             }
             try cli.paths.append(arena, arg);
             continue;
@@ -89,6 +102,8 @@ fn parseArgs(arena: Allocator, u: *Ui, args: []const [:0]const u8) (UsageError |
             const name = arg[2..];
             if (std.mem.eql(u8, name, "delete")) {
                 cli.delete = true;
+            } else if (std.mem.eql(u8, name, "keep")) {
+                cli.keep = true;
             } else if (std.mem.eql(u8, name, "force")) {
                 cli.force = true;
             } else if (std.mem.eql(u8, name, "yes")) {
@@ -105,6 +120,7 @@ fn parseArgs(arena: Allocator, u: *Ui, args: []const [:0]const u8) (UsageError |
             }
         } else for (arg[1..]) |ch| switch (ch) {
             'd' => cli.delete = true,
+            'k' => cli.keep = true,
             'f' => cli.force = true,
             'y' => cli.yes = true,
             'h' => cli.help = true,
@@ -115,6 +131,10 @@ fn parseArgs(arena: Allocator, u: *Ui, args: []const [:0]const u8) (UsageError |
             },
         };
     }
+    if (cli.delete and cli.keep) {
+        u.errorLine("--delete and --keep cannot be used together", .{});
+        return error.Usage;
+    }
     return cli;
 }
 
@@ -123,7 +143,9 @@ pub fn main(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
     const gpa = init.gpa;
 
-    const console = ui_mod.setupConsole(io, init.environ_map);
+    var settings_file = try config.load(arena, io, init.environ_map);
+    const color = settings_file.settings.color;
+    const console = ui_mod.setupConsole(io, init.environ_map, color == .never, color == .always);
     var out_buf: [4096]u8 = undefined;
     var out = Io.File.stderr().writerStreaming(io, &out_buf);
     var in_buf: [4096]u8 = undefined;
@@ -138,10 +160,12 @@ pub fn main(init: std.process.Init) !u8 {
     };
 
     const all_args = try init.minimal.args.toSlice(arena);
-    const cli = parseArgs(arena, &u, all_args[1..]) catch |err| switch (err) {
+    var cli = parseArgs(arena, &u, all_args[1..]) catch |err| switch (err) {
         error.Usage => return 2,
         else => |e| return e,
     };
+    cli.settings = settings_file.settings;
+    for (settings_file.warnings.items) |w| u.status(.warn, "Warning", "{s}", .{w});
 
     if (cli.help) {
         u.style(.bold, "SecFiles " ++ version);
@@ -156,6 +180,8 @@ pub fn main(init: std.process.Init) !u8 {
     const from_explorer = ui_mod.ownsConsoleWindow();
     const pause = cli.pause or from_explorer;
     defer if (pause) u.pause();
+
+    if (cli.config_cmd) return configCommand(io, &u, &settings_file, cli.paths.items);
 
     if (cli.setup) |setup| {
         if (cli.paths.items.len != 0) {
@@ -282,14 +308,21 @@ fn run(gpa: Allocator, io: Io, u: *Ui, cli: Cli, paths: []const []const u8) !boo
         }
     }
     const interactive_tty = u.in_tty and !cli.yes;
-    if (needs_confirm and interactive_tty and !u.confirm("Continue?", true)) {
+    if (needs_confirm and interactive_tty and cli.settings.confirm_folders and !u.confirm("Continue?", true)) {
         u.status(.warn, "Cancelled", "nothing was changed", .{});
         return true;
     }
-    var delete = cli.delete;
-    if (!delete and interactive_tty) {
-        delete = u.confirm(if (any_encrypt) "Delete the originals once encrypted?" else "Delete the .sex files once decrypted?", false);
-    }
+    // Flags first, then the setting; `ask` only asks on a terminal.
+    const delete = if (cli.delete) true else if (cli.keep) false else switch (cli.settings.delete) {
+        .always => blk: {
+            u.status(.warn, "Delete", "{s} afterwards (setting delete = always, -k to keep)", .{
+                if (any_encrypt) "the originals" else "the .sex files",
+            });
+            break :blk true;
+        },
+        .never => false,
+        .ask => interactive_tty and u.confirm(if (any_encrypt) "Delete the originals once encrypted?" else "Delete the .sex files once decrypted?", false),
+    };
 
     // 3. Password.
     var pw_buf: [max_password]u8 = undefined;
@@ -304,8 +337,8 @@ fn run(gpa: Allocator, io: Io, u: *Ui, cli: Cli, paths: []const []const u8) !boo
     defer keys.deinit();
     var ctx = try jobs.Ctx.init(gpa, io, u, &keys, .{
         .delete_source = delete,
-        .overwrite = cli.force,
-        .ask_overwrite = interactive_tty,
+        .overwrite = cli.force or cli.settings.overwrite == .always,
+        .ask_overwrite = interactive_tty and cli.settings.overwrite == .ask,
     });
     defer ctx.deinit();
 
@@ -340,6 +373,72 @@ fn run(gpa: Allocator, io: Io, u: *Ui, cli: Cli, paths: []const []const u8) !boo
         u.detail("which cannot detect tampering. Encrypting again upgrades them.", .{});
     }
     return s.failed == 0 and !plan_failed;
+}
+
+/// `secfiles config [<setting> [<value>]]`
+fn configCommand(io: Io, u: *Ui, loaded: *config.Loaded, args: []const []const u8) u8 {
+    const file = loaded.path orelse {
+        u.errorLine("cannot locate the settings file; set SECFILES_CONFIG", .{});
+        return 1;
+    };
+    switch (args.len) {
+        0 => {
+            u.status(.busy, "Settings", "{s}", .{file});
+            if (!loaded.exists) u.detail("not created yet: these are the defaults", .{});
+            u.line("", .{});
+            for (config.docs) |d| {
+                const v = config.valueText(loaded.settings, d.name).?;
+                u.out.print("  {s}", .{d.name}) catch {};
+                u.out.splatByteAll(' ', 17 -| d.name.len) catch {};
+                u.style(if (config.isDefault(loaded.settings, d.name)) .dim else .bold, v);
+                u.out.splatByteAll(' ', 8 -| v.len) catch {};
+                u.style(.dim, d.help);
+                u.line("", .{});
+            }
+            u.line("", .{});
+            u.style(.dim, "Change one with: secfiles config <setting> <value>   (value 'default' resets it)\n");
+            u.flush();
+            return 0;
+        },
+        1 => {
+            const v = config.valueText(loaded.settings, args[0]) orelse return unknownSetting(u, args[0]);
+            u.line("{s}", .{v});
+            return 0;
+        },
+        2 => {
+            config.set(&loaded.settings, args[0], args[1]) catch |err| switch (err) {
+                error.UnknownSetting => return unknownSetting(u, args[0]),
+                error.InvalidValue => {
+                    u.errorLine("'{s}' is not valid for {s} ({s})", .{ args[1], args[0], config.docFor(args[0]).?.values });
+                    return 2;
+                },
+            };
+            config.save(io, file, loaded.settings) catch |err| {
+                u.errorLine("{s}: {s}", .{ file, jobs.describe(err) });
+                return 1;
+            };
+            const d = config.docFor(args[0]).?;
+            u.status(.ok, "Saved", "{s} = {s}", .{ d.name, config.valueText(loaded.settings, d.name).? });
+            u.detail("{s}", .{file});
+            return 0;
+        },
+        else => {
+            u.errorLine("usage: secfiles config [<setting> [<value>]]", .{});
+            return 2;
+        },
+    }
+}
+
+fn unknownSetting(u: *Ui, name: []const u8) u8 {
+    u.errorLine("unknown setting '{s}'", .{name});
+    u.out.splatByteAll(' ', ui_mod.verb_width + 1) catch {};
+    u.style(.dim, "settings:");
+    for (config.docs) |d| {
+        u.out.writeByte(' ') catch {};
+        u.style(.dim, d.name);
+    }
+    u.line("", .{});
+    return 2;
 }
 
 fn planTarget(arena: Allocator, io: Io, u: *Ui, cli: Cli, path: []const u8) !?Target {
@@ -413,6 +512,7 @@ test {
     _ = @import("jobs.zig");
     _ = @import("ui.zig");
     _ = @import("install.zig");
+    _ = @import("config.zig");
 }
 
 test trimPath {
